@@ -68,6 +68,10 @@ pub fn sentence(hours: &[Hour], offset: i64) -> String {
             s.push_str(&format!(", plus forte vers {}", h(p.time)));
         }
     }
+    // La quantité et la probabilité viennent de calculs différents : montrer les deux.
+    if let Some(p) = seg.iter().filter_map(|x| x.prob).reduce(f64::max) {
+        s.push_str(&format!(" (risque {p:.0} %)"));
+    }
     let rest = &hours[start + len..];
     if let Some(again) = rest.iter().find(|x| wet(x)) {
         s.push_str(&format!(", puis reprise vers {}", h(again.time)));
@@ -99,6 +103,12 @@ mod tests {
         assert_eq!(s(&[0.0, 1.0, 0.0, 0.0, 0.3]), "Pluie de 18 h à 19 h, puis reprise vers 21 h.");
         assert_eq!(s(&[0.0, 1.0]), "Pluie de 18 h à 19 h au moins.");
         assert_eq!(s(&[0.0; 9]), "Pas de pluie prévue d'ici 2 h.");
+    }
+    #[test]
+    fn le_risque_accompagne_la_quantite() {
+        let mut v = hs(&[Some(0.0), Some(0.2), Some(0.0)]);
+        v[1].prob = Some(10.0);
+        assert_eq!(sentence(&v, 0), "Pluie de 17 h à 18 h (risque 10 %).");
     }
     #[test]
     fn neige() {

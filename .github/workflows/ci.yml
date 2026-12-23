@@ -36,4 +36,4 @@ jobs:
           docker run --rm -e GH_TOKEN -v "$PWD:/w" -w /w nixos/nix sh -c '
             export NIX_CONFIG="experimental-features = nix-command flakes
             access-tokens = github.com=$GH_TOKEN"
-            nix run path:/w -- --demo orage --dessin && cat flake.lock'
+            nix run --no-update-lock-file path:/w -- --demo orage --dessin'

@@ -16,7 +16,7 @@ $ meteo --demo pluie
   pluie     ▄▄  ▅▅  ▇▇  ▄▄  ▂▂  ··  ··  ··  ··  ··  ··  ··
   risque %  85  85  85  85  85   5   5   5   5   5   5   5
 
-  → Pluie jusqu'à 18 h, plus forte vers 15 h.
+  → Pluie jusqu'à 18 h, plus forte vers 15 h (risque 85 %).
 ```
 
 Les gouttes se multiplient avec l'intensité et penchent avec le vent à partir de 25 km/h.
@@ -44,6 +44,8 @@ meteo defaut "lëtzebuerg, LU"      # enregistre ton lieu
 meteo                          # et c'est tout
 ```
 
+Deux lettres après la virgule désignent d'abord un pays : `DE` est l'Allemagne, pas le Delaware.
+
 ## Dans un script
 
 ```sh
@@ -64,6 +66,7 @@ Hors d'un terminal, le dessin et les couleurs disparaissent. `--dessin` garde le
 
 - La colonne « 17 » donne la pluie **de 17 h à 18 h**. Open-Meteo publie le cumul de l'heure précédente ; `meteo` fait le décalage.
 - La précision est d'une heure : `--next 2h` à 10 h 20 examine les tranches de 10, 11 et 12 h.
+- `meteo pluie` décide sur la quantité prévue, même si le risque est faible ; la phrase indique ce risque.
 - Sous 0,1 mm par heure, le temps est considéré comme sec.
 - `?` signale une donnée absente. Elle n'est jamais remplacée par zéro ni estimée.
 - Échelle fixe, en mm par heure : `▂` < 0,5 · `▃` < 1 · `▄` < 2 · `▅` < 4 · `▇` < 8 · `█` au-delà.
