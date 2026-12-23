@@ -1,0 +1,20 @@
+[package]
+name = "weather-cli"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+description = "La météo dans le terminal, avec un dessin ASCII et une réponse claire sur la pluie"
+license = "Apache-2.0"
+repository = "https://github.com/johlem/weather-cli"
+
+[[bin]]
+name = "meteo"
+path = "src/main.rs"
+
+# Aucune dépendance, volontairement.
+[dependencies]
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"

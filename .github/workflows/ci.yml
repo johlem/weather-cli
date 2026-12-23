@@ -1,0 +1,24 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+      - name: Essai avec le vrai service Open-Meteo
+        run: |
+          m=target/release/meteo
+          $m "lëtzebuerg, LU" --dessin
+          $m chercher luxembourg
+          $m 49.61,6.13 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["heures"])==12; assert d["actuel"]["temperature_c"] is not None; assert all(h["precipitations_mm"] is not None for h in d["heures"])'
+          $m pluie paris --next 3h || test $? -eq 1
+          code=0; $m zzzzqqqq || code=$?; test $code -eq 2
