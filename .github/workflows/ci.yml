@@ -9,7 +9,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -19,15 +19,21 @@ jobs:
           m=target/release/meteo
           $m "lëtzebuerg, LU" --dessin
           $m chercher luxembourg
+          $m chercher "luxembourg, LU"
+          $m chercher "portland, OR"
+          $m chercher "luxembourg, Luxembourg" || echo "(nom local : non reconnu)"
           $m 49.61,6.13 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["heures"])==12; assert d["actuel"]["temperature_c"] is not None; assert all(h["precipitations_mm"] is not None for h in d["heures"])'
           $m pluie paris --next 3h || test $? -eq 1
           code=0; $m zzzzqqqq || code=$?; test $code -eq 2
   nix:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Construction du flake
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          docker run --rm -v "$PWD:/w" -w /w nixos/nix sh -c '
-            export NIX_CONFIG="experimental-features = nix-command flakes"
+          docker run --rm -e GH_TOKEN -v "$PWD:/w" -w /w nixos/nix sh -c '
+            export NIX_CONFIG="experimental-features = nix-command flakes
+            access-tokens = github.com=$GH_TOKEN"
             nix run path:/w -- --demo orage --dessin && cat flake.lock'

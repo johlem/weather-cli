@@ -230,15 +230,35 @@ pub fn search(query: &str) -> Result<Vec<Place>, String> {
     if let Some(p) = coords(query) {
         return Ok(vec![p]);
     }
-    let url = format!(
-        "https://geocoding-api.open-meteo.com/v1/search?name={}&count=10&language=fr&format=json",
-        encode(&query.trim().to_lowercase())
-    );
-    let (places, _) = cached("lieu", &url, GEO_FRESH, GEO_FRESH * 12, parse_places)?;
-    if places.is_empty() {
-        return Err(format!("aucun lieu trouvé pour « {} »", clean(query)));
+    for url in search_urls(query) {
+        let (places, _) = cached("lieu", &url, GEO_FRESH, GEO_FRESH * 12, parse_places)?;
+        if !places.is_empty() {
+            return Ok(places);
+        }
     }
-    Ok(places)
+    Err(format!("aucun lieu trouvé pour « {} »", clean(query)))
+}
+
+/// « Berlin, DE » : deux lettres désignent d'abord un pays. Sans cela, Open-Meteo
+/// donne priorité aux régions et comprend « Delaware ». Si le pays ne donne rien,
+/// on laisse le service interpréter (« Portland, OR »).
+fn search_urls(query: &str) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    let url = |name: &str, extra: &str| {
+        format!(
+            "https://geocoding-api.open-meteo.com/v1/search?name={}&count=10&language=fr&format=json{extra}",
+            encode(name)
+        )
+    };
+    let mut urls = Vec::new();
+    if let Some((name, cc)) = q.split_once(',') {
+        let cc = cc.trim();
+        if cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_lowercase()) {
+            urls.push(url(name.trim(), &format!("&countryCode={}", cc.to_uppercase())));
+        }
+    }
+    urls.push(url(&q, ""));
+    urls
 }
 
 fn parse_places(body: &str) -> Result<Vec<Place>, String> {
@@ -350,6 +370,13 @@ mod tests {
         let p = parse_places("{\"results\":[{\"name\":\"Lux\\u001b[31membourg\",\"latitude\":49.6,\"longitude\":6.1,\"country\":\"Luxembourg\"}]}").unwrap();
         assert_eq!(p[0].label(), "Lux[31membourg, Luxembourg");
         assert!(parse_places(r#"{"generationtime_ms":0.5}"#).unwrap().is_empty());
+    }
+    #[test]
+    fn deux_lettres_designent_un_pays() {
+        let u = search_urls("Lëtzebuerg, LU");
+        assert!(u.len() == 2 && u[0].contains("name=l%C3%ABtzebuerg&") && u[0].ends_with("&countryCode=LU"));
+        assert_eq!(search_urls("Luxembourg").len(), 1);
+        assert_eq!(search_urls("Luxembourg, Luxembourg").len(), 1);
     }
     #[test]
     fn url_et_coordonnees() {
