@@ -3,15 +3,15 @@ name = "weather-cli"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.74"
-description = "La météo dans le terminal, avec un dessin ASCII et une réponse claire sur la pluie"
+description = "The weather in your terminal, with ASCII art and a clear answer about rain"
 license = "Apache-2.0"
 repository = "https://github.com/johlem/weather-cli"
 
 [[bin]]
-name = "meteo"
+name = "weather"
 path = "src/main.rs"
 
-# Aucune dépendance, volontairement.
+# No dependencies, on purpose.
 [dependencies]
 
 [profile.release]

@@ -1,4 +1,4 @@
-//! Lecteur JSON minimal (RFC 8259), sans dépendance.
+//! Minimal JSON reader (RFC 8259), no dependencies.
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
@@ -18,7 +18,7 @@ impl Json {
         let v = p.value(0)?;
         p.ws();
         if p.i != p.s.len() {
-            return Err(p.err("texte en trop"));
+            return Err(p.err("trailing text"));
         }
         Ok(v)
     }
@@ -48,7 +48,7 @@ impl Json {
     }
 }
 
-/// Chaîne entre guillemets, échappée pour une sortie JSON.
+/// Quoted string, escaped for JSON output.
 pub fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -70,7 +70,7 @@ struct Parser<'a> {
 
 impl Parser<'_> {
     fn err(&self, m: &str) -> String {
-        format!("JSON invalide à l'octet {} : {m}", self.i)
+        format!("invalid JSON at byte {}: {m}", self.i)
     }
     fn ws(&mut self) {
         while matches!(self.s.get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
@@ -82,12 +82,12 @@ impl Parser<'_> {
             self.i += w.len();
             Ok(v)
         } else {
-            Err(self.err("valeur inattendue"))
+            Err(self.err("unexpected value"))
         }
     }
     fn value(&mut self, depth: usize) -> Result<Json, String> {
         if depth > MAX_DEPTH {
-            return Err(self.err("trop de niveaux imbriqués"));
+            return Err(self.err("nested too deeply"));
         }
         self.ws();
         match self.s.get(self.i) {
@@ -123,7 +123,7 @@ impl Parser<'_> {
                     let k = self.string()?;
                     self.ws();
                     if self.s.get(self.i) != Some(&b':') {
-                        return Err(self.err("« : » attendu"));
+                        return Err(self.err("expected ':'"));
                     }
                     self.i += 1;
                     o.push((k, self.value(depth + 1)?));
@@ -142,12 +142,12 @@ impl Parser<'_> {
                     .and_then(|t| t.parse::<f64>().ok())
                     .filter(|n| n.is_finite())
                     .map(Json::Num)
-                    .ok_or_else(|| self.err("nombre invalide"))
+                    .ok_or_else(|| self.err("invalid number"))
             }
-            _ => Err(self.err("valeur attendue")),
+            _ => Err(self.err("expected a value")),
         }
     }
-    /// Après un élément : vrai si la collection se ferme, faux si une virgule suit.
+    /// After an element: true if the collection closes, false if a comma follows.
     fn end(&mut self, close: u8) -> Result<bool, String> {
         self.ws();
         let c = self.s.get(self.i).copied();
@@ -157,7 +157,7 @@ impl Parser<'_> {
             Some(c) if c == close => Ok(true),
             _ => {
                 self.i -= 1;
-                Err(self.err("virgule ou fermeture attendue"))
+                Err(self.err("expected a comma or closing bracket"))
             }
         }
     }
@@ -168,23 +168,23 @@ impl Parser<'_> {
             .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
             .and_then(|h| std::str::from_utf8(h).ok())
             .and_then(|h| u32::from_str_radix(h, 16).ok())
-            .ok_or_else(|| self.err("échappement \\u invalide"))?;
+            .ok_or_else(|| self.err("invalid \\u escape"))?;
         self.i += 4;
         Ok(h)
     }
     fn string(&mut self) -> Result<String, String> {
         if self.s.get(self.i) != Some(&b'"') {
-            return Err(self.err("chaîne attendue"));
+            return Err(self.err("expected a string"));
         }
         self.i += 1;
         let mut out: Vec<u8> = Vec::new();
         loop {
-            let c = *self.s.get(self.i).ok_or_else(|| self.err("chaîne non fermée"))?;
+            let c = *self.s.get(self.i).ok_or_else(|| self.err("unterminated string"))?;
             self.i += 1;
             match c {
-                b'"' => return String::from_utf8(out).map_err(|_| self.err("UTF-8 invalide")),
+                b'"' => return String::from_utf8(out).map_err(|_| self.err("invalid UTF-8")),
                 b'\\' => {
-                    let e = *self.s.get(self.i).ok_or_else(|| self.err("chaîne non fermée"))?;
+                    let e = *self.s.get(self.i).ok_or_else(|| self.err("unterminated string"))?;
                     self.i += 1;
                     let ch = match e {
                         b'"' | b'\\' | b'/' => e as char,
@@ -199,17 +199,17 @@ impl Parser<'_> {
                                 self.i += 2;
                                 let low = self.hex4()?;
                                 if !(0xDC00..0xE000).contains(&low) {
-                                    return Err(self.err("paire Unicode invalide"));
+                                    return Err(self.err("invalid Unicode pair"));
                                 }
                                 u = 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00);
                             }
-                            char::from_u32(u).ok_or_else(|| self.err("caractère Unicode invalide"))?
+                            char::from_u32(u).ok_or_else(|| self.err("invalid Unicode character"))?
                         }
-                        _ => return Err(self.err("échappement inconnu")),
+                        _ => return Err(self.err("unknown escape")),
                     };
                     out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
                 }
-                c if c < 0x20 => return Err(self.err("caractère de contrôle")),
+                c if c < 0x20 => return Err(self.err("control character")),
                 c => out.push(c),
             }
         }
@@ -221,14 +221,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn valeurs() {
+    fn values() {
         let j = Json::parse(r#" {"a":[1,-2.5e1,null,true],"b":"L\u00ebtzebuerg \ud83c\udf27","c":{}} "#).unwrap();
         assert_eq!(j.get("a").unwrap().arr().unwrap()[1].num(), Some(-25.0));
         assert_eq!(j.get("a").unwrap().arr().unwrap()[2], Json::Null);
         assert_eq!(j.get("b").unwrap().str(), Some("Lëtzebuerg 🌧"));
     }
     #[test]
-    fn refuse_sans_paniquer() {
+    fn rejects_without_panicking() {
         for bad in ["", "{", "[1,]", "{\"a\"}", "\"x", "\"\\u12", "\"\\ud83c\\u0041\"", "1 2", "nul", "\"\\", "[1e999]"]
         {
             assert!(Json::parse(bad).is_err(), "{bad}");
@@ -236,7 +236,7 @@ mod tests {
         assert!(Json::parse(&"[".repeat(100_000)).is_err());
     }
     #[test]
-    fn echappement() {
+    fn escaping() {
         let s = "a\"b\\c\u{1b}é";
         assert_eq!(Json::parse(&quote(s)).unwrap().str(), Some(s));
     }

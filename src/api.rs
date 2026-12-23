@@ -1,5 +1,5 @@
-//! Accès à Open-Meteo : géocodage, prévisions, cache local.
-//! Le transport HTTPS est confié au `curl` du système.
+//! Open-Meteo access: geocoding, forecasts, local cache.
+//! HTTPS transport is delegated to the system `curl`.
 
 use crate::json::Json;
 use std::io::Write;
@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-/// Au-delà, on redemande une prévision.
+/// Past this age, fetch a new forecast.
 const FRESH: Duration = Duration::from_secs(10 * 60);
-/// Hors ligne, on accepte une prévision jusqu'à cet âge, en le signalant.
+/// When offline, accept a forecast up to this age, with a warning.
 const STALE: Duration = Duration::from_secs(6 * 3600);
 const GEO_FRESH: Duration = Duration::from_secs(30 * 86400);
-/// Heures demandées : 24 affichées, 6 de marge hors ligne, 1 pour le décalage des cumuls.
+/// Hours requested: 24 displayed, 6 spare for offline use, 1 for the precipitation shift.
 const HOURS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,12 +48,12 @@ pub struct Now {
     pub day: bool,
 }
 
-/// Prévision pour l'heure qui COMMENCE à `time`.
+/// Forecast for the hour STARTING at `time`.
 #[derive(Debug, Clone)]
 pub struct Hour {
     pub time: i64,
     pub temp: Option<f64>,
-    /// Cumul entre `time` et `time` + 1 h. `None` = donnée absente, jamais zéro.
+    /// Total between `time` and `time` + 1 h. `None` = missing data, never zero.
     pub precip: Option<f64>,
     pub prob: Option<f64>,
     pub snow: Option<f64>,
@@ -64,11 +64,11 @@ pub struct Forecast {
     pub offset: i64,
     pub now: Now,
     pub hours: Vec<Hour>,
-    /// Âge en minutes si la donnée vient d'un cache périmé (hors ligne).
+    /// Age in minutes if the data comes from a stale cache (offline).
     pub stale_min: Option<u64>,
 }
 
-/// Retire les caractères de contrôle : un texte reçu ne doit pas piloter le terminal.
+/// Strips control characters: received text must not be able to drive the terminal.
 pub fn clean(s: &str) -> String {
     s.chars()
         .filter(|c| {
@@ -89,8 +89,8 @@ fn encode(s: &str) -> String {
 }
 
 fn fetch(url: &str) -> Result<String, String> {
-    // `--disable` ignore ~/.curlrc. L'URL passe par l'entrée standard :
-    // la position n'apparaît donc pas dans la liste des processus.
+    // `--disable` ignores ~/.curlrc. The URL goes through standard input,
+    // so the location does not show up in the process list.
     let mut child = Command::new("curl")
         .args(["--disable", "--silent", "--show-error", "--proto", "=https", "--connect-timeout", "5"])
         .args(["--max-time", "15", "--max-filesize", "1000000", "--write-out", "\n%{http_code}"])
@@ -100,44 +100,44 @@ fn fetch(url: &str) -> Result<String, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "curl est introuvable : installe-le pour utiliser meteo".to_string(),
-            _ => format!("impossible de lancer curl : {e}"),
+            std::io::ErrorKind::NotFound => "curl not found: install it to use weather".to_string(),
+            _ => format!("could not run curl: {e}"),
         })?;
     if let Some(mut i) = child.stdin.take() {
-        // Une erreur ici se retrouvera dans le code de retour de curl.
+        // A failure here will show up in curl's exit code.
         let _ = writeln!(i, "url = \"{url}\"");
     }
-    let out = child.wait_with_output().map_err(|e| format!("curl : {e}"))?;
+    let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(match out.status.code() {
-            Some(5..=7) => "pas de connexion au service météo".into(),
-            Some(28) => "le service météo ne répond pas (délai dépassé)".into(),
+            Some(5..=7) => "cannot reach the weather service".into(),
+            Some(28) => "the weather service timed out".into(),
             _ => clean(String::from_utf8_lossy(&out.stderr).trim()),
         });
     }
-    let text = String::from_utf8(out.stdout).map_err(|_| "réponse illisible")?;
-    let (body, status) = text.rsplit_once('\n').ok_or("réponse vide")?;
+    let text = String::from_utf8(out.stdout).map_err(|_| "unreadable response")?;
+    let (body, status) = text.rsplit_once('\n').ok_or("empty response")?;
     match status {
         "200" => Ok(body.to_string()),
-        "429" => Err("trop de requêtes vers Open-Meteo, réessaie plus tard".into()),
+        "429" => Err("too many requests to Open-Meteo, try again later".into()),
         s => {
             let reason = Json::parse(body).ok().and_then(|j| j.get("reason").and_then(Json::str).map(clean));
-            Err(format!("Open-Meteo a répondu {s} : {}", reason.unwrap_or_else(|| "sans explication".into())))
+            Err(format!("Open-Meteo answered {s}: {}", reason.unwrap_or_else(|| "no explanation".into())))
         }
     }
 }
 
-// ---------- fichiers locaux ----------
+// ---------- local files ----------
 
 fn dir(xdg: &str, fallback: &str) -> Option<PathBuf> {
     let base = std::env::var_os(xdg)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(fallback)))?;
-    Some(base.join("meteo"))
+    Some(base.join("weather-cli"))
 }
 
-/// Écriture atomique, lisible par l'utilisateur seul (une position est une donnée privée).
+/// Atomic write, readable by the user only (a location is private data).
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
@@ -157,12 +157,12 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 fn cache_path(kind: &str, key: &str) -> Option<PathBuf> {
-    // FNV-1a : il s'agit seulement de nommer un fichier, pas de sécurité.
+    // FNV-1a: only used to name a file, not for security.
     let h = key.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     Some(dir("XDG_CACHE_HOME", ".cache")?.join(format!("{kind}-{h:016x}.json")))
 }
 
-/// Contenu et âge. Le fichier commence par sa clé, pour écarter toute collision.
+/// Content and age. The file starts with its key, to rule out collisions.
 fn cache_read(path: &Path, key: &str) -> Option<(String, Duration)> {
     let age = SystemTime::now().duration_since(path.metadata().ok()?.modified().ok()?).ok()?;
     let text = std::fs::read_to_string(path).ok()?;
@@ -170,7 +170,7 @@ fn cache_read(path: &Path, key: &str) -> Option<(String, Duration)> {
     (k == key).then(|| (body.to_string(), age))
 }
 
-/// Renvoie la valeur et, si elle vient d'un cache périmé, son âge.
+/// Returns the value and, if it comes from a stale cache, its age.
 fn cached<T>(
     kind: &str,
     url: &str,
@@ -187,7 +187,7 @@ fn cached<T>(
     match fetch(url).and_then(|b| parse(&b).map(|v| (v, b))) {
         Ok((v, body)) => {
             if let Some(p) = &path {
-                // Le cache est un confort : son échec ne doit pas bloquer la météo.
+                // The cache is a convenience: its failure must not block the forecast.
                 let _ = write_private(p, &format!("{url}\n{body}"));
             }
             Ok((v, None))
@@ -200,20 +200,20 @@ fn cached<T>(
 }
 
 pub fn default_place() -> Option<String> {
-    let s = std::fs::read_to_string(dir("XDG_CONFIG_HOME", ".config")?.join("lieu")).ok()?;
+    let s = std::fs::read_to_string(dir("XDG_CONFIG_HOME", ".config")?.join("place")).ok()?;
     let s = clean(s.trim());
     (!s.is_empty()).then_some(s)
 }
 
 pub fn set_default_place(name: &str) -> Result<PathBuf, String> {
-    let p = dir("XDG_CONFIG_HOME", ".config").ok_or("HOME n'est pas défini")?.join("lieu");
-    write_private(&p, &format!("{name}\n")).map_err(|e| format!("écriture de {} : {e}", p.display()))?;
+    let p = dir("XDG_CONFIG_HOME", ".config").ok_or("HOME is not set")?.join("place");
+    write_private(&p, &format!("{name}\n")).map_err(|e| format!("writing {}: {e}", p.display()))?;
     Ok(p)
 }
 
 // ---------- Open-Meteo ----------
 
-/// « 49.61,6.13 » : coordonnées directes, sans géocodage.
+/// "49.61,6.13": direct coordinates, no geocoding.
 fn coords(s: &str) -> Option<Place> {
     let (a, b) = s.split_once(',')?;
     let (lat, lon) = (a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?);
@@ -231,22 +231,22 @@ pub fn search(query: &str) -> Result<Vec<Place>, String> {
         return Ok(vec![p]);
     }
     for url in search_urls(query) {
-        let (places, _) = cached("lieu", &url, GEO_FRESH, GEO_FRESH * 12, parse_places)?;
+        let (places, _) = cached("place", &url, GEO_FRESH, GEO_FRESH * 12, parse_places)?;
         if !places.is_empty() {
             return Ok(places);
         }
     }
-    Err(format!("aucun lieu trouvé pour « {} »", clean(query)))
+    Err(format!("no place found for \"{}\"", clean(query)))
 }
 
-/// « Berlin, DE » : deux lettres désignent d'abord un pays. Sans cela, Open-Meteo
-/// donne priorité aux régions et comprend « Delaware ». Si le pays ne donne rien,
-/// on laisse le service interpréter (« Portland, OR »).
+/// "Berlin, DE": two letters mean a country first. Otherwise Open-Meteo gives
+/// priority to regions and reads "Delaware". If the country yields nothing,
+/// let the service interpret it ("Portland, OR").
 fn search_urls(query: &str) -> Vec<String> {
     let q = query.trim().to_lowercase();
     let url = |name: &str, extra: &str| {
         format!(
-            "https://geocoding-api.open-meteo.com/v1/search?name={}&count=10&language=fr&format=json{extra}",
+            "https://geocoding-api.open-meteo.com/v1/search?name={}&count=10&language=en&format=json{extra}",
             encode(name)
         )
     };
@@ -282,7 +282,7 @@ fn parse_places(body: &str) -> Result<Vec<Place>, String> {
 }
 
 pub fn forecast(p: &Place) -> Result<Forecast, String> {
-    // Deux décimales, soit environ 1 km : assez pour la météo, sans révéler une adresse.
+    // Two decimals, about 1 km: enough for weather, without revealing an address.
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.2}&longitude={:.2}\
          &current=temperature_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day\
@@ -290,14 +290,14 @@ pub fn forecast(p: &Place) -> Result<Forecast, String> {
          &forecast_hours={HOURS}&timezone=auto&timeformat=unixtime",
         p.lat, p.lon
     );
-    let (mut f, age) = cached("prev", &url, FRESH, STALE, parse_forecast)?;
+    let (mut f, age) = cached("forecast", &url, FRESH, STALE, parse_forecast)?;
     f.stale_min = age.map(|a| a.as_secs() / 60);
     Ok(f)
 }
 
 pub fn parse_forecast(body: &str) -> Result<Forecast, String> {
     let j = Json::parse(body)?;
-    let missing = |k: &str| format!("réponse incomplète d'Open-Meteo : « {k} » manque");
+    let missing = |k: &str| format!("incomplete response from Open-Meteo: \"{k}\" is missing");
     let cur = j.get("current").ok_or_else(|| missing("current"))?;
     let hourly = j.get("hourly").ok_or_else(|| missing("hourly"))?;
     let c = |k: &str| cur.get(k).and_then(Json::num);
@@ -308,10 +308,10 @@ pub fn parse_forecast(body: &str) -> Result<Forecast, String> {
         let t = times[i].num().ok_or_else(|| missing("hourly.time"))? as i64;
         let next = times[i + 1].num().ok_or_else(|| missing("hourly.time"))? as i64;
         if next != t + 3600 {
-            return Err("réponse inattendue d'Open-Meteo : les heures ne se suivent pas".into());
+            return Err("unexpected response from Open-Meteo: hours are not consecutive".into());
         }
-        // Open-Meteo donne le cumul de l'heure PRÉCÉDENTE : la pluie tombée
-        // entre 17 h et 18 h se lit donc sur la ligne de 18 h.
+        // Open-Meteo gives the total for the PRECEDING hour: rain falling
+        // between 17:00 and 18:00 is found in the 18:00 entry.
         hours.push(Hour {
             time: t,
             temp: at("temperature_2m", i),
@@ -351,35 +351,35 @@ mod tests {
       "precipitation":[9.9,1.2,null,0.0],"precipitation_probability":[99,80,40,5],"snowfall":[0,0,0,0]}}"#;
 
     #[test]
-    fn decale_les_cumuls_d_une_heure() {
+    fn shifts_totals_by_one_hour() {
         let f = parse_forecast(BODY).unwrap();
         assert_eq!(f.hours.len(), 3);
         assert_eq!((f.hours[0].temp, f.hours[0].precip), (Some(6.1), Some(1.2)));
-        assert_eq!(f.hours[1].precip, None, "une donnée absente n'est pas zéro");
+        assert_eq!(f.hours[1].precip, None, "missing data is not zero");
         assert_eq!(f.hours[2].precip, Some(0.0));
         assert!(!f.now.day);
         assert_eq!(f.now.interval_min, Some(15));
     }
     #[test]
-    fn reponse_incomplete() {
+    fn incomplete_response() {
         assert!(parse_forecast("{}").is_err());
         assert!(parse_forecast(&BODY.replace("1766512800", "1766512801")).is_err());
     }
     #[test]
-    fn lieux() {
+    fn places() {
         let p = parse_places("{\"results\":[{\"name\":\"Lux\\u001b[31membourg\",\"latitude\":49.6,\"longitude\":6.1,\"country\":\"Luxembourg\"}]}").unwrap();
         assert_eq!(p[0].label(), "Lux[31membourg, Luxembourg");
         assert!(parse_places(r#"{"generationtime_ms":0.5}"#).unwrap().is_empty());
     }
     #[test]
-    fn deux_lettres_designent_un_pays() {
+    fn two_letters_mean_a_country() {
         let u = search_urls("Lëtzebuerg, LU");
         assert!(u.len() == 2 && u[0].contains("name=l%C3%ABtzebuerg&") && u[0].ends_with("&countryCode=LU"));
         assert_eq!(search_urls("Luxembourg").len(), 1);
         assert_eq!(search_urls("Luxembourg, Luxembourg").len(), 1);
     }
     #[test]
-    fn url_et_coordonnees() {
+    fn url_and_coordinates() {
         assert_eq!(encode("Lëtzebuerg, LU\"\n"), "L%C3%ABtzebuerg%2C%20LU%22%0A");
         assert!(coords("49.61, 6.13").is_some());
         assert!(coords("91,0").is_none() && coords("Luxembourg, LU").is_none() && coords("NaN,1").is_none());

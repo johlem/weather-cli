@@ -1,15 +1,15 @@
-//! La question utile : va-t-il pleuvoir, et quand ?
+//! The useful question: will it rain, and when?
 
 use crate::api::Hour;
 
-/// En dessous, Open-Meteo et les pluviomètres parlent de temps sec.
+/// Below this hourly total, in mm, the weather counts as dry.
 pub const WET: f64 = 0.1;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Answer {
     Wet,
     Dry,
-    /// Des données manquent et rien d'humide n'est visible : on ne tranche pas.
+    /// Data is missing and nothing wet is visible: do not decide.
     Unknown,
 }
 
@@ -31,52 +31,52 @@ pub fn hour_of(t: i64, offset: i64) -> i64 {
     (t + offset).rem_euclid(86400) / 3600
 }
 
-/// Phrase de synthèse sur la période couverte par `hours`.
+/// One-line summary of the period covered by `hours`.
 pub fn sentence(hours: &[Hour], offset: i64) -> String {
-    let h = |t: i64| format!("{} h", hour_of(t, offset));
+    let h = |t: i64| format!("{:02}:00", hour_of(t, offset));
     let Some(last) = hours.last() else {
-        return "Prévision de pluie indisponible.".into();
+        return "Rain forecast unavailable.".into();
     };
     let horizon = last.time + 3600;
     let Some(start) = hours.iter().position(wet) else {
         return match answer(hours) {
-            Answer::Dry => format!("Pas de pluie prévue d'ici {}.", h(horizon)),
-            _ => format!("Impossible de conclure d'ici {} : des données manquent.", h(horizon)),
+            Answer::Dry => format!("No rain expected before {}.", h(horizon)),
+            _ => format!("Cannot tell until {}: data is missing.", h(horizon)),
         };
     };
     let len = hours[start..].iter().take_while(|x| wet(x)).count();
     let seg = &hours[start..start + len];
     let snowy = seg.iter().filter(|x| x.snow.is_some_and(|s| s > 0.0)).count();
     let kind = match snowy {
-        0 => "Pluie",
-        n if n == len => "Neige",
-        _ => "Pluie et neige",
+        0 => "Rain",
+        n if n == len => "Snow",
+        _ => "Rain and snow",
     };
     let end = seg[len - 1].time + 3600;
     let mut s = if start == 0 {
-        format!("{kind} jusqu'à {}", h(end))
+        format!("{kind} until {}", h(end))
     } else {
-        format!("{kind} de {} à {}", h(seg[0].time), h(end))
+        format!("{kind} from {} to {}", h(seg[0].time), h(end))
     };
     if end == horizon {
-        s.push_str(" au moins");
+        s.push_str(" or later");
     }
     let sum: f64 = seg.iter().filter_map(|x| x.precip).sum();
     let peak = seg.iter().max_by(|a, b| a.precip.partial_cmp(&b.precip).unwrap_or(std::cmp::Ordering::Equal));
     if let Some(p) = peak {
         if len >= 3 && p.precip.unwrap_or(0.0) > 1.5 * sum / len as f64 {
-            s.push_str(&format!(", plus forte vers {}", h(p.time)));
+            s.push_str(&format!(", heaviest around {}", h(p.time)));
         }
     }
-    // La quantité et la probabilité viennent de calculs différents : montrer les deux.
+    // Amount and probability come from different computations: show both.
     if let Some(p) = seg.iter().filter_map(|x| x.prob).reduce(f64::max) {
-        s.push_str(&format!(" (risque {p:.0} %)"));
+        s.push_str(&format!(" ({p:.0}% chance)"));
     }
     let rest = &hours[start + len..];
     if let Some(again) = rest.iter().find(|x| wet(x)) {
-        s.push_str(&format!(", puis reprise vers {}", h(again.time)));
+        s.push_str(&format!(", then again around {}", h(again.time)));
     } else if rest.iter().any(|x| x.precip.is_none()) {
-        s.push_str(" ; données manquantes ensuite");
+        s.push_str("; data is missing after that");
     }
     s.push('.');
     s
@@ -97,33 +97,33 @@ mod tests {
     }
 
     #[test]
-    fn phrases() {
-        assert_eq!(s(&[0.0, 0.0]), "Pas de pluie prévue d'ici 19 h.");
-        assert_eq!(s(&[1.0, 1.0, 4.0, 0.5, 0.0]), "Pluie jusqu'à 21 h, plus forte vers 19 h.");
-        assert_eq!(s(&[0.0, 1.0, 0.0, 0.0, 0.3]), "Pluie de 18 h à 19 h, puis reprise vers 21 h.");
-        assert_eq!(s(&[0.0, 1.0]), "Pluie de 18 h à 19 h au moins.");
-        assert_eq!(s(&[0.0; 9]), "Pas de pluie prévue d'ici 2 h.");
+    fn sentences() {
+        assert_eq!(s(&[0.0, 0.0]), "No rain expected before 19:00.");
+        assert_eq!(s(&[1.0, 1.0, 4.0, 0.5, 0.0]), "Rain until 21:00, heaviest around 19:00.");
+        assert_eq!(s(&[0.0, 1.0, 0.0, 0.0, 0.3]), "Rain from 18:00 to 19:00, then again around 21:00.");
+        assert_eq!(s(&[0.0, 1.0]), "Rain from 18:00 to 19:00 or later.");
+        assert_eq!(s(&[0.0; 9]), "No rain expected before 02:00.");
     }
     #[test]
-    fn le_risque_accompagne_la_quantite() {
+    fn chance_goes_with_amount() {
         let mut v = hs(&[Some(0.0), Some(0.2), Some(0.0)]);
         v[1].prob = Some(10.0);
-        assert_eq!(sentence(&v, 0), "Pluie de 17 h à 18 h (risque 10 %).");
+        assert_eq!(sentence(&v, 0), "Rain from 17:00 to 18:00 (10% chance).");
     }
     #[test]
-    fn neige() {
+    fn snow() {
         let mut v = hs(&[Some(1.0), Some(1.0), Some(0.0)]);
         v[0].snow = Some(0.7);
-        assert!(sentence(&v, 0).starts_with("Pluie et neige"));
+        assert!(sentence(&v, 0).starts_with("Rain and snow"));
         v[1].snow = Some(0.7);
-        assert!(sentence(&v, 0).starts_with("Neige"));
+        assert!(sentence(&v, 0).starts_with("Snow"));
     }
     #[test]
-    fn donnee_absente_n_est_pas_du_sec() {
+    fn missing_data_is_not_dry() {
         assert_eq!(answer(&hs(&[Some(0.0), None])), Answer::Unknown);
         assert_eq!(answer(&hs(&[Some(0.2), None])), Answer::Wet);
         assert_eq!(answer(&hs(&[Some(0.05)])), Answer::Dry);
         assert_eq!(answer(&[]), Answer::Unknown);
-        assert!(sentence(&hs(&[Some(0.0), None]), 0).contains("Impossible"));
+        assert!(sentence(&hs(&[Some(0.0), None]), 0).contains("Cannot tell"));
     }
 }

@@ -1,4 +1,4 @@
-//! Codes météo WMO, libellés et dessins (ASCII pur, 5 lignes de 15 colonnes).
+//! WMO weather codes, labels and drawings (pure ASCII, 5 lines of 15 columns).
 
 pub const WIDTH: usize = 15;
 
@@ -21,7 +21,7 @@ enum Sky {
     Partly,
     Overcast,
     Fog,
-    /// Intensité de 1 à 3.
+    /// Intensity from 1 to 3.
     Rain(u8),
     Snow(u8),
     Storm,
@@ -30,35 +30,35 @@ enum Sky {
 
 pub fn label(code: Option<u8>) -> String {
     match code {
-        Some(0) => "Ciel dégagé",
-        Some(1) => "Plutôt dégagé",
-        Some(2) => "Partiellement nuageux",
-        Some(3) => "Couvert",
-        Some(45) => "Brouillard",
-        Some(48) => "Brouillard givrant",
-        Some(51) => "Bruine légère",
-        Some(53) => "Bruine",
-        Some(55) => "Bruine dense",
-        Some(56 | 57) => "Bruine verglaçante",
-        Some(61) => "Pluie légère",
-        Some(63) => "Pluie modérée",
-        Some(65) => "Pluie forte",
-        Some(66 | 67) => "Pluie verglaçante",
-        Some(71) => "Neige légère",
-        Some(73) => "Neige modérée",
-        Some(75) => "Neige forte",
-        Some(77) => "Neige en grains",
-        Some(80) => "Averses légères",
-        Some(81) => "Averses",
-        Some(82) => "Averses violentes",
-        Some(85) => "Averses de neige légères",
-        Some(86) => "Averses de neige fortes",
-        Some(95) => "Orage",
-        Some(96) => "Orage avec grêle légère",
-        Some(97) => "Orage fort",
-        Some(99) => "Orage avec forte grêle",
-        Some(n) => return format!("Conditions inconnues (code {n})"),
-        None => "Conditions non communiquées",
+        Some(0) => "Clear sky",
+        Some(1) => "Mainly clear",
+        Some(2) => "Partly cloudy",
+        Some(3) => "Overcast",
+        Some(45) => "Fog",
+        Some(48) => "Freezing fog",
+        Some(51) => "Light drizzle",
+        Some(53) => "Drizzle",
+        Some(55) => "Dense drizzle",
+        Some(56 | 57) => "Freezing drizzle",
+        Some(61) => "Light rain",
+        Some(63) => "Moderate rain",
+        Some(65) => "Heavy rain",
+        Some(66 | 67) => "Freezing rain",
+        Some(71) => "Light snow",
+        Some(73) => "Moderate snow",
+        Some(75) => "Heavy snow",
+        Some(77) => "Snow grains",
+        Some(80) => "Light showers",
+        Some(81) => "Showers",
+        Some(82) => "Violent showers",
+        Some(85) => "Light snow showers",
+        Some(86) => "Heavy snow showers",
+        Some(95) => "Thunderstorm",
+        Some(96) => "Thunderstorm with light hail",
+        Some(97) => "Heavy thunderstorm",
+        Some(99) => "Thunderstorm with heavy hail",
+        Some(n) => return format!("Unknown conditions (code {n})"),
+        None => "Conditions not reported",
     }
     .into()
 }
@@ -80,12 +80,12 @@ fn sky(code: Option<u8>) -> Sky {
     }
 }
 
-/// Goutte droite par vent faible, sinon penchée dans le sens du vent.
-/// `dir` est la direction d'où vient le vent, en degrés.
+/// Straight drop in light wind, otherwise slanted along the wind.
+/// `dir` is where the wind comes from, in degrees.
 fn drop_char(wind: Option<f64>, dir: Option<f64>) -> char {
     match (wind, dir) {
         (Some(w), Some(d)) if w >= 25.0 => {
-            let east = -d.to_radians().sin(); // composante vers l'est, donc vers la droite
+            let east = -d.to_radians().sin(); // eastward component, i.e. to the right
             if east > 0.3 {
                 '\\'
             } else if east < -0.3 {
@@ -152,7 +152,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tous_les_dessins_sont_ascii_et_alignes() {
+    fn all_drawings_are_ascii_and_aligned() {
         for c in (0..=99).map(Some).chain([None]) {
             for day in [true, false] {
                 for dir in [0.0, 90.0, 270.0] {
@@ -161,15 +161,15 @@ mod tests {
                     for l in a {
                         let s: String = l.into_iter().map(|x| x.1).collect();
                         assert!(s.is_ascii());
-                        assert_eq!(s.len(), WIDTH, "code {c:?} : {s:?}");
+                        assert_eq!(s.len(), WIDTH, "code {c:?}: {s:?}");
                     }
                 }
             }
         }
     }
     #[test]
-    fn les_gouttes_suivent_le_vent() {
-        assert_eq!(drop_char(Some(40.0), Some(270.0)), '\\'); // vent d'ouest : vers la droite
+    fn drops_follow_the_wind() {
+        assert_eq!(drop_char(Some(40.0), Some(270.0)), '\\'); // west wind: to the right
         assert_eq!(drop_char(Some(40.0), Some(90.0)), '/');
         assert_eq!(drop_char(Some(40.0), Some(180.0)), '\'');
         assert_eq!(drop_char(Some(5.0), Some(270.0)), '\'');

@@ -1,20 +1,20 @@
-//! Prévisions inventées, pour essayer l'outil sans réseau.
+//! Made-up forecasts, to try the tool without a network.
 
 use crate::api::{Forecast, Hour, Now, Place};
 
-pub const NAMES: &str = "soleil, nuit, nuages, pluie, tempete, neige, orage, brouillard";
+pub const NAMES: &str = "sun, night, clouds, rain, gale, snow, thunder, fog";
 
 pub fn forecast(name: &str, now: i64) -> Option<(Place, Forecast)> {
-    // code WMO, jour, température, vent, direction, pluie par heure
+    // WMO code, day, temperature, wind, direction, rain per hour
     let (code, day, temp, wind, dir, rain): (u8, bool, f64, f64, f64, [f64; 8]) = match name {
-        "soleil" => (0, true, 24.0, 8.0, 90.0, [0.0; 8]),
-        "nuit" => (0, false, 11.0, 5.0, 45.0, [0.0; 8]),
-        "nuages" => (2, true, 15.0, 14.0, 225.0, [0.0, 0.0, 0.0, 0.0, 0.4, 0.8, 0.0, 0.0]),
-        "pluie" => (63, true, 6.0, 18.0, 270.0, [1.2, 2.4, 5.1, 1.8, 0.3, 0.0, 0.0, 0.0]),
-        "tempete" => (65, true, 9.0, 62.0, 270.0, [8.5, 9.2, 6.0, 4.1, 2.2, 1.0, 0.6, 0.2]),
-        "neige" => (73, true, -2.0, 10.0, 0.0, [0.6, 0.9, 1.1, 0.7, 0.4, 0.0, 0.0, 0.0]),
-        "orage" => (95, true, 21.0, 35.0, 200.0, [6.3, 2.0, 0.0, 0.0, 3.5, 0.0, 0.0, 0.0]),
-        "brouillard" => (45, true, 3.0, 2.0, 0.0, [0.0; 8]),
+        "sun" => (0, true, 24.0, 8.0, 90.0, [0.0; 8]),
+        "night" => (0, false, 11.0, 5.0, 45.0, [0.0; 8]),
+        "clouds" => (2, true, 15.0, 14.0, 225.0, [0.0, 0.0, 0.0, 0.0, 0.4, 0.8, 0.0, 0.0]),
+        "rain" => (63, true, 6.0, 18.0, 270.0, [1.2, 2.4, 5.1, 1.8, 0.3, 0.0, 0.0, 0.0]),
+        "gale" => (65, true, 9.0, 62.0, 270.0, [8.5, 9.2, 6.0, 4.1, 2.2, 1.0, 0.6, 0.2]),
+        "snow" => (73, true, -2.0, 10.0, 0.0, [0.6, 0.9, 1.1, 0.7, 0.4, 0.0, 0.0, 0.0]),
+        "thunder" => (95, true, 21.0, 35.0, 200.0, [6.3, 2.0, 0.0, 0.0, 3.5, 0.0, 0.0, 0.0]),
+        "fog" => (45, true, 3.0, 2.0, 0.0, [0.0; 8]),
         _ => return None,
     };
     let start = now - now.rem_euclid(3600);
@@ -26,13 +26,13 @@ pub fn forecast(name: &str, now: i64) -> Option<(Place, Forecast)> {
                 temp: Some(temp - (i.min(12) as f64) * 0.4),
                 precip: Some(p),
                 prob: Some(if p > 0.0 { 85.0 } else { 5.0 }),
-                snow: Some(if name == "neige" { p * 0.7 } else { 0.0 }),
+                snow: Some(if name == "snow" { p * 0.7 } else { 0.0 }),
             }
         })
         .collect();
     Some((
         Place {
-            name: format!("DÉMO {name} (valeurs inventées)"),
+            name: format!("DEMO {name} (made-up values)"),
             region: String::new(),
             country: String::new(),
             lat: 0.0,

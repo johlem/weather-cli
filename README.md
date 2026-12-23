@@ -1,88 +1,88 @@
-# weather-cli : `meteo`
+# weather-cli
 
-La météo dans le terminal, avec un dessin ASCII et une réponse claire à la question « va-t-il pleuvoir ? ».
+The weather in your terminal, with ASCII art and a clear answer to "will it rain?".
 
 ```
-$ meteo --demo pluie
+$ weather --demo rain
 
-      .--.       DÉMO pluie (valeurs inventées) · mercredi 13:15
-   .-(    ).     Pluie modérée
-  (___.__)__)    6 °C (ressenti 4 °C)
-   ' ' ' ' '     Vent O 18 km/h
-  ' ' ' ' '      0,3 mm tombés en 15 min
+      .--.       DEMO rain (made-up values) · Wednesday 13:15
+   .-(    ).     Moderate rain
+  (___.__)__)    6 °C (feels like 4 °C)
+   ' ' ' ' '     Wind W 18 km/h
+  ' ' ' ' '      0.3 mm in the last 15 min
 
-  heure     13  14  15  16  17  18  19  20  21  22  23  00
+  hour      13  14  15  16  17  18  19  20  21  22  23  00
   temp. °C   6   6   5   5   4   4   4   3   3   2   2   2
-  pluie     ▄▄  ▅▅  ▇▇  ▄▄  ▂▂  ··  ··  ··  ··  ··  ··  ··
-  risque %  85  85  85  85  85   5   5   5   5   5   5   5
+  rain      ▄▄  ▅▅  ▇▇  ▄▄  ▂▂  ··  ··  ··  ··  ··  ··  ··
+  chance %  85  85  85  85  85   5   5   5   5   5   5   5
 
-  → Pluie jusqu'à 18 h, plus forte vers 15 h (risque 85 %).
+  → Rain until 18:00, heaviest around 15:00 (85% chance).
 ```
 
-Les gouttes se multiplient avec l'intensité et penchent avec le vent à partir de 25 km/h.
+Drops multiply with intensity and slant with the wind from 25 km/h.
 
-## Installer
+## Install
 
-Il faut `curl` (il assure la connexion HTTPS). Aucune bibliothèque Rust externe.
+You need `curl` (it handles the HTTPS connection). No external Rust crates.
 
 ```sh
 # NixOS / Nix
-nix run github:johlem/weather-cli -- --demo pluie
+nix run github:johlem/weather-cli -- --demo rain
 nix profile install github:johlem/weather-cli
 
-# Avec Rust (1.74 ou plus)
+# With Rust (1.74 or later)
 cargo install --git https://github.com/johlem/weather-cli
 ```
 
-## Premiers pas
+## Getting started
 
 ```sh
-meteo --demo orage             # essai sans réseau, valeurs inventées
-meteo chercher luxembourg          # plusieurs lieux portent ce nom
-meteo "lëtzebuerg, LU"             # précise le pays
-meteo defaut "lëtzebuerg, LU"      # enregistre ton lieu
-meteo                          # et c'est tout
+weather --demo thunder             # offline trial, made-up values
+weather search luxembourg          # list places with that name
+weather "luxembourg, LU"           # specify the country
+weather default "luxembourg, LU"   # save your place
+weather                            # that's it
 ```
 
-Deux lettres après la virgule désignent d'abord un pays : `DE` est l'Allemagne, pas le Delaware.
+Two letters after the comma mean a country first: `DE` is Germany, not Delaware.
 
-## Dans un script
+## In a script
 
 ```sh
-meteo pluie --next 3h && notify-send "Prends un parapluie"
-meteo --json > meteo.json
-meteo --csv --heures 24 > meteo.csv
+weather rain --next 3h && notify-send "Take an umbrella"
+weather --json > weather.json
+weather --csv --hours 24 > weather.csv
 ```
 
-| Code de `meteo pluie` | Sens |
+| Exit code of `weather rain` | Meaning |
 |---|---|
-| 0 | pluie ou neige prévue |
-| 1 | temps sec |
-| 2 | erreur, ou données manquantes : l'outil ne tranche pas |
+| 0 | rain or snow expected |
+| 1 | dry |
+| 2 | error, or missing data: the tool does not guess |
 
-Hors d'un terminal, le dessin et les couleurs disparaissent. `--dessin` garde le dessin.
+Outside a terminal, the drawing and colors are dropped. `--art` keeps the drawing.
 
-## Lire le résultat
+## Reading the output
 
-- La colonne « 17 » donne la pluie **de 17 h à 18 h**. Open-Meteo publie le cumul de l'heure précédente ; `meteo` fait le décalage.
-- La précision est d'une heure : `--next 2h` à 10 h 20 examine les tranches de 10, 11 et 12 h.
-- `meteo pluie` décide sur la quantité prévue, même si le risque est faible ; la phrase indique ce risque.
-- Sous 0,1 mm par heure, le temps est considéré comme sec.
-- `?` signale une donnée absente. Elle n'est jamais remplacée par zéro ni estimée.
-- Échelle fixe, en mm par heure : `▂` < 0,5 · `▃` < 1 · `▄` < 2 · `▅` < 4 · `▇` < 8 · `█` au-delà.
+- Column "17" shows the rain falling **from 17:00 to 18:00**. Open-Meteo publishes the total for the preceding hour; `weather` shifts it for you.
+- Precision is one hour: at 10:20, `--next 2h` checks the 10, 11 and 12 o'clock slots.
+- `weather rain` decides on the expected amount, even when the probability is low; the sentence shows that probability.
+- Below 0.1 mm per hour, the weather counts as dry.
+- `?` marks missing data. It is never replaced by zero or estimated.
+- Fixed scale, in mm per hour: `▂` < 0.5 · `▃` < 1 · `▄` < 2 · `▅` < 4 · `▇` < 8 · `█` above.
 
-## Vie privée et sécurité
+## Privacy and security
 
-- Ni compte, ni clé, ni géolocalisation automatique.
-- Le nom du lieu et ses coordonnées arrondies à deux décimales (environ 1 km) sont envoyés à Open-Meteo, qui voit aussi ton adresse IP. Ses conditions indiquent que les journaux sont supprimés après 90 jours.
-- Cache dans `~/.cache/meteo` (prévisions : 10 min), lieu par défaut dans `~/.config/meteo/lieu`, lisibles par toi seul.
-- Hors ligne, une prévision de moins de 6 h est réutilisée, avec un avertissement.
-- HTTPS obligatoire, taille et durée des réponses limitées, caractères de contrôle retirés des textes reçus.
+- No account, no key, no automatic geolocation.
+- The place name and its coordinates rounded to two decimals (about 1 km) are sent to Open-Meteo, which also sees your IP address. Its terms say logs are deleted after 90 days.
+- Cache in `~/.cache/weather-cli` (forecasts: 10 min), default place in `~/.config/weather-cli/place`, readable by you only.
+- Offline, a forecast less than 6 h old is reused, with a warning.
+- HTTPS only, limits on response size and time, control characters stripped from received text.
 
-## Données et licence
+## Data and license
 
-Données : [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0). L'API gratuite est réservée à un [usage non commercial](https://open-meteo.com/en/terms).
+Data: [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0). The free API is for [non-commercial use](https://open-meteo.com/en/terms) only.
 
-Code sous licence Apache 2.0.
+Code under the Apache 2.0 license.
 
 An independent project by [johlem.net](https://johlem.net)
