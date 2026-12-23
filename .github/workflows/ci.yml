@@ -22,3 +22,12 @@ jobs:
           $m 49.61,6.13 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["heures"])==12; assert d["actuel"]["temperature_c"] is not None; assert all(h["precipitations_mm"] is not None for h in d["heures"])'
           $m pluie paris --next 3h || test $? -eq 1
           code=0; $m zzzzqqqq || code=$?; test $code -eq 2
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construction du flake
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w nixos/nix sh -c '
+            export NIX_CONFIG="experimental-features = nix-command flakes"
+            nix run path:/w -- --demo orage --dessin && cat flake.lock'
