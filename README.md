@@ -83,6 +83,6 @@ Outside a terminal, the drawing and colors are dropped. `--art` keeps the drawin
 
 Data: [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0). The free API is for [non-commercial use](https://open-meteo.com/en/terms) only.
 
-Code under the Apache 2.0 license.
+Code under the [Apache License 2.0](LICENSE). Keep the [NOTICE](NOTICE) file with any redistribution.
 
 An independent project by [johlem.net](https://johlem.net)
