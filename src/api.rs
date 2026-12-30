@@ -5,6 +5,7 @@ use crate::json::Json;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 /// Past this age, fetch a new forecast.
@@ -14,6 +15,13 @@ const STALE: Duration = Duration::from_secs(6 * 3600);
 const GEO_FRESH: Duration = Duration::from_secs(30 * 86400);
 /// Hours requested: 24 displayed, 6 spare for offline use, 1 for the precipitation shift.
 const HOURS: usize = 32;
+
+static TIMEOUT: OnceLock<u64> = OnceLock::new();
+
+/// Limit for each request, in seconds.
+pub fn set_timeout(seconds: u64) {
+    let _ = TIMEOUT.set(seconds);
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
@@ -89,18 +97,21 @@ fn encode(s: &str) -> String {
 }
 
 fn fetch(url: &str) -> Result<String, String> {
+    let limit = TIMEOUT.get().copied().unwrap_or(15);
+    crate::ui::detail(&format!("GET {url}"));
     // `--disable` ignores ~/.curlrc. The URL goes through standard input,
     // so the location does not show up in the process list.
     let mut child = Command::new("curl")
-        .args(["--disable", "--silent", "--show-error", "--proto", "=https", "--connect-timeout", "5"])
-        .args(["--max-time", "15", "--max-filesize", "1000000", "--write-out", "\n%{http_code}"])
+        .args(["--disable", "--silent", "--show-error", "--proto", "=https"])
+        .args(["--connect-timeout", &limit.min(5).to_string(), "--max-time", &limit.to_string()])
+        .args(["--max-filesize", "1000000", "--write-out", "\n%{http_code}"])
         .args(["--user-agent", concat!("weather-cli/", env!("CARGO_PKG_VERSION")), "--config", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "curl not found: install it to use weather".to_string(),
+            std::io::ErrorKind::NotFound => "curl not found\n  Fix: install curl, then run: weather doctor".to_string(),
             _ => format!("could not run curl: {e}"),
         })?;
     if let Some(mut i) = child.stdin.take() {
@@ -110,19 +121,30 @@ fn fetch(url: &str) -> Result<String, String> {
     let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(match out.status.code() {
-            Some(5..=7) => "cannot reach the weather service".into(),
-            Some(28) => "the weather service timed out".into(),
-            _ => clean(String::from_utf8_lossy(&out.stderr).trim()),
+            Some(5..=7) => {
+                "cannot reach the weather service\n  Fix: check your connection, then run: weather doctor".into()
+            }
+            Some(28) => format!(
+                "the weather service did not answer in time\n  Fix: try again, or wait longer: --timeout {}",
+                (limit * 2).min(120)
+            ),
+            _ => format!(
+                "{}\n  Fix: check your network, proxy and system clock, then run: weather doctor",
+                clean(String::from_utf8_lossy(&out.stderr).trim())
+            ),
         });
     }
     let text = String::from_utf8(out.stdout).map_err(|_| "unreadable response")?;
     let (body, status) = text.rsplit_once('\n').ok_or("empty response")?;
     match status {
         "200" => Ok(body.to_string()),
-        "429" => Err("too many requests to Open-Meteo, try again later".into()),
+        "429" => Err("too many requests to Open-Meteo\n  Fix: wait a few minutes, then try again".into()),
         s => {
             let reason = Json::parse(body).ok().and_then(|j| j.get("reason").and_then(Json::str).map(clean));
-            Err(format!("Open-Meteo answered {s}: {}", reason.unwrap_or_else(|| "no explanation".into())))
+            Err(format!(
+                "Open-Meteo answered {s}: {}\n  Fix: try again later; to check the service: weather doctor",
+                reason.unwrap_or_else(|| "no explanation".into())
+            ))
         }
     }
 }
@@ -181,7 +203,10 @@ fn cached<T>(
     let path = cache_path(kind, url);
     let old = path.as_deref().and_then(|p| cache_read(p, url)).and_then(|(b, age)| parse(&b).ok().map(|v| (v, age)));
     let old = match old {
-        Some((v, age)) if age < fresh => return Ok((v, None)),
+        Some((v, age)) if age < fresh => {
+            crate::ui::detail(&format!("{kind} read from cache, {} min old", age.as_secs() / 60));
+            return Ok((v, None));
+        }
         o => o,
     };
     match fetch(url).and_then(|b| parse(&b).map(|v| (v, b))) {
@@ -199,15 +224,58 @@ fn cached<T>(
     }
 }
 
-pub fn default_place() -> Option<String> {
-    let s = std::fs::read_to_string(dir("XDG_CONFIG_HOME", ".config")?.join("place")).ok()?;
-    let s = clean(s.trim());
-    (!s.is_empty()).then_some(s)
+pub fn place_file() -> Option<PathBuf> {
+    Some(dir("XDG_CONFIG_HOME", ".config")?.join("place"))
+}
+
+pub fn cache_dir() -> Option<PathBuf> {
+    dir("XDG_CACHE_HOME", ".cache")
+}
+
+/// The saved place, or `None` if there is none. A file that cannot be read is an error.
+pub fn default_place() -> Result<Option<String>, String> {
+    let Some(p) = place_file() else { return Ok(None) };
+    match std::fs::read_to_string(&p) {
+        Ok(s) => Ok(Some(clean(s.trim())).filter(|s| !s.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {0}: {e}\n  Fix: chmod u+rw \"{0}\"", p.display())),
+    }
+}
+
+/// Returns false if there was nothing to forget.
+pub fn remove_default_place() -> Result<bool, String> {
+    let Some(p) = place_file() else { return Ok(false) };
+    match std::fs::remove_file(&p) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("cannot delete {}: {e}\n  Fix: check the rights on its folder", p.display())),
+    }
+}
+
+/// Creates a file in the cache, then deletes it.
+pub fn check_cache() -> Result<PathBuf, String> {
+    let d = cache_dir().ok_or("HOME is not set\n  Fix: export HOME")?;
+    let p = d.join("doctor");
+    write_private(&p, "")
+        .and_then(|_| std::fs::remove_file(&p))
+        .map_err(|e| format!("cannot write in {0}: {e}\n  Fix: check the rights on {0}", d.display()))?;
+    Ok(d)
+}
+
+/// The two services, asked about places that say nothing about the user.
+pub fn probe(geocoding: bool) -> Result<(), String> {
+    let url = if geocoding {
+        "https://geocoding-api.open-meteo.com/v1/search?name=Berlin&count=1&format=json"
+    } else {
+        "https://api.open-meteo.com/v1/forecast?latitude=0&longitude=0&current=temperature_2m"
+    };
+    Json::parse(&fetch(url)?).map(|_| ())
 }
 
 pub fn set_default_place(name: &str) -> Result<PathBuf, String> {
-    let p = dir("XDG_CONFIG_HOME", ".config").ok_or("HOME is not set")?.join("place");
-    write_private(&p, &format!("{name}\n")).map_err(|e| format!("writing {}: {e}", p.display()))?;
+    let p = place_file().ok_or("HOME is not set\n  Fix: export HOME")?;
+    write_private(&p, &format!("{name}\n"))
+        .map_err(|e| format!("cannot write {}: {e}\n  Fix: check the rights on its folder", p.display()))?;
     Ok(p)
 }
 
@@ -236,7 +304,10 @@ pub fn search(query: &str) -> Result<Vec<Place>, String> {
             return Ok(places);
         }
     }
-    Err(format!("no place found for \"{}\"", clean(query)))
+    Err(format!(
+        "no place found for \"{}\"\n  Fix: check the spelling, try the English name, or use coordinates: 49.61,6.13",
+        clean(query)
+    ))
 }
 
 /// "Berlin, DE": two letters mean a country first. Otherwise Open-Meteo gives

@@ -1,9 +1,12 @@
-//! Outputs: terminal, plain text, JSON, CSV.
+//! Outputs: terminal, plain text, JSON, CSV, Markdown.
 
 use crate::api::{Forecast, Hour, Place};
 use crate::art::{self, Ink};
+use crate::export::{csv_cell, md};
 use crate::json::quote;
 use crate::rain;
+
+pub const SOURCE: &str = "Open-Meteo.com (CC BY 4.0)";
 
 pub struct Style {
     pub color: bool,
@@ -144,7 +147,7 @@ fn num(n: Option<f64>) -> String {
 }
 
 /// ISO 8601 date with UTC offset.
-fn iso(t: i64, offset: i64) -> String {
+pub fn iso(t: i64, offset: i64) -> String {
     let l = t + offset;
     // Civil days since 1970 (Howard Hinnant's algorithm).
     let z = l.div_euclid(86400) + 719468;
@@ -167,9 +170,37 @@ fn iso(t: i64, offset: i64) -> String {
     )
 }
 
-pub fn json(p: &Place, f: &Forecast, hours: &[Hour], demo: bool) -> String {
-    let n = &f.now;
-    let hs: Vec<String> = hours
+fn place_json(p: &Place) -> String {
+    format!(
+        "{{\"name\": {}, \"region\": {}, \"country\": {}, \"latitude\": {}, \"longitude\": {}}}",
+        quote(&p.name),
+        quote(&p.region),
+        quote(&p.country),
+        p.lat,
+        p.lon
+    )
+}
+
+/// Everything about an export that is not the hours; also the file next to a CSV.
+fn head_json(p: &Place, f: &Forecast, demo: bool, context: &str) -> String {
+    format!(
+        "  \"demo\": {demo},\n  \"export\": {context},\n  \"place\": {},\n  \"stale_cache_min\": {}",
+        place_json(p),
+        f.stale_min.map_or("null".into(), |m| m.to_string())
+    )
+}
+
+pub fn meta_json(p: &Place, f: &Forecast, demo: bool, context: &str) -> String {
+    format!("{{\n{},\n  \"source\": \"{SOURCE}\"\n}}\n", head_json(p, f, demo, context))
+}
+
+/// No value is missing.
+pub fn complete(hours: &[Hour], asked: usize) -> bool {
+    hours.len() >= asked && hours.iter().all(|h| h.temp.is_some() && h.precip.is_some())
+}
+
+fn hours_json(f: &Forecast, hours: &[Hour]) -> String {
+    hours
         .iter()
         .map(|h| {
             format!(
@@ -181,18 +212,35 @@ pub fn json(p: &Place, f: &Forecast, hours: &[Hour], demo: bool) -> String {
                 num(h.snow)
             )
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .join(",\n")
+}
+
+pub fn rain_json(
+    p: &Place,
+    f: &Forecast,
+    hours: &[Hour],
+    demo: bool,
+    context: &str,
+    answer: &str,
+    window: i64,
+) -> String {
     format!(
-        "{{\n  \"demo\": {demo},\n  \"place\": {{\"name\": {}, \"region\": {}, \"country\": {}, \"latitude\": {}, \"longitude\": {}}},\n  \
-         \"stale_cache_min\": {},\n  \"current\": {{\"time\": {}, \"wmo_code\": {}, \"conditions\": {}, \"temperature_c\": {}, \"feels_like_c\": {}, \
+        "{{\n{},\n  \"window_min\": {window},\n  \"answer\": {},\n  \"hours\": [\n{}\n  ],\n  \"summary\": {},\n  \"source\": \"{SOURCE}\"\n}}\n",
+        head_json(p, f, demo, context),
+        quote(answer),
+        hours_json(f, hours),
+        quote(&rain::sentence(hours, f.offset)),
+    )
+}
+
+pub fn json(p: &Place, f: &Forecast, hours: &[Hour], demo: bool, context: &str) -> String {
+    let n = &f.now;
+    format!(
+        "{{\n{},\n  \"current\": {{\"time\": {}, \"wmo_code\": {}, \"conditions\": {}, \"temperature_c\": {}, \"feels_like_c\": {}, \
          \"precipitation_mm\": {}, \"precipitation_window_min\": {}, \"wind_kmh\": {}, \"wind_direction_deg\": {}}},\n  \
-         \"hours\": [\n{}\n  ],\n  \"summary\": {},\n  \"source\": \"Open-Meteo.com (CC BY 4.0)\"\n}}\n",
-        quote(&p.name),
-        quote(&p.region),
-        quote(&p.country),
-        p.lat,
-        p.lon,
-        f.stale_min.map_or("null".into(), |m| m.to_string()),
+         \"hours\": [\n{}\n  ],\n  \"summary\": {},\n  \"source\": \"{SOURCE}\"\n}}\n",
+        head_json(p, f, demo, context),
         quote(&iso(n.time, f.offset)),
         n.code.map_or("null".into(), |c| c.to_string()),
         quote(&art::label(n.code)),
@@ -202,7 +250,7 @@ pub fn json(p: &Place, f: &Forecast, hours: &[Hour], demo: bool) -> String {
         n.interval_min.map_or("null".into(), |m| m.to_string()),
         num(n.wind),
         num(n.wind_dir),
-        hs.join(",\n"),
+        hours_json(f, hours),
         quote(&rain::sentence(hours, f.offset)),
     )
 }
@@ -214,6 +262,89 @@ pub fn csv(f: &Forecast, hours: &[Hour]) -> String {
         out.push_str(&format!("{},{},{},{},{}\n", iso(h.time, f.offset), v(h.temp), v(h.precip), v(h.prob), v(h.snow)));
     }
     out
+}
+
+/// Report to share. `context` is the same as in the other exports.
+pub fn markdown(p: &Place, f: &Forecast, hours: &[Hour], demo: bool, now: i64, current: bool) -> String {
+    let n = &f.now;
+    let v = |n: Option<f64>, unit: &str| n.map_or("n/a".into(), |n| format!("{n}{unit}"));
+    let mut out = format!("# Weather: {}\n\n**{}**\n\n", md(&p.label()), rain::sentence(hours, f.offset));
+    if current {
+        out.push_str(&format!(
+            "Now ({}): {}, {}, feels like {}, wind {}.\n\n",
+            iso(n.time, f.offset),
+            art::label(n.code),
+            v(n.temp, " °C"),
+            v(n.feels, " °C"),
+            v(n.wind, " km/h")
+        ));
+    }
+    out.push_str("| Start | Temperature | Precipitation | Chance | Snowfall |\n|---|---:|---:|---:|---:|\n");
+    for h in hours {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            iso(h.time, f.offset),
+            v(h.temp, " °C"),
+            v(h.precip, " mm"),
+            v(h.prob, " %"),
+            v(h.snow, " cm")
+        ));
+    }
+    out.push('\n');
+    if demo {
+        out.push_str("Made-up values, for a demo.\n\n");
+    }
+    if let Some(m) = f.stale_min {
+        out.push_str(&format!("Service unreachable: forecast saved {m} min earlier.\n\n"));
+    }
+    if !complete(hours, 0) {
+        out.push_str("Partial: \"n/a\" marks missing data.\n\n");
+    }
+    out + &footer(now)
+}
+
+fn footer(now: i64) -> String {
+    format!("Data: {SOURCE}. Generated {} by weather-cli {}.\n", iso(now, 0), env!("CARGO_PKG_VERSION"))
+}
+
+pub fn places_text(places: &[Place]) -> String {
+    places.iter().map(|p| format!("{}  ({:.2},{:.2})\n", p.label(), p.lat, p.lon)).collect()
+}
+
+pub fn places_json(places: &[Place], query: &str, context: &str) -> String {
+    let list: Vec<String> = places.iter().map(|p| format!("    {}", place_json(p))).collect();
+    format!(
+        "{{\n  \"export\": {context},\n  \"query\": {},\n  \"places\": [\n{}\n  ],\n  \"source\": \"{SOURCE}\"\n}}\n",
+        quote(query),
+        list.join(",\n")
+    )
+}
+
+pub fn places_csv(places: &[Place]) -> String {
+    let mut out = String::from("name,region,country,latitude,longitude\n");
+    for p in places {
+        let [n, r, c] = [&p.name, &p.region, &p.country].map(|s| csv_cell(s));
+        out.push_str(&format!("{n},{r},{c},{},{}\n", p.lat, p.lon));
+    }
+    out
+}
+
+pub fn places_markdown(places: &[Place], query: &str, now: i64) -> String {
+    let mut out = format!(
+        "# Places named {}\n\n| Name | Region | Country | Latitude | Longitude |\n|---|---|---|---:|---:|\n",
+        md(query)
+    );
+    for p in places {
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            md(&p.name),
+            md(&p.region),
+            md(&p.country),
+            p.lat,
+            p.lon
+        ));
+    }
+    out + "\n" + &footer(now)
 }
 
 /// Fallback for limited terminals: ASCII only.
@@ -238,6 +369,8 @@ pub fn to_ascii(s: &str) -> String {
             '°' => String::new(),
             '·' => ".".into(),
             '→' => ">".into(),
+            '✓' => "[ok]".into(),
+            '✗' => "[x]".into(),
             '«' | '»' => "\"".into(),
             '▂' => "_".into(),
             '▃' => "-".into(),

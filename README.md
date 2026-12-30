@@ -37,30 +37,65 @@ cargo install --git https://github.com/johlem/weather-cli
 ## Getting started
 
 ```sh
-weather --demo thunder             # offline trial, made-up values
-weather search luxembourg          # list places with that name
-weather "luxembourg, LU"           # specify the country
-weather default "luxembourg, LU"   # save your place
-weather                            # that's it
+weather --demo thunder                # offline trial, made-up values
+weather list place luxembourg         # places with that name
+weather edit place "luxembourg, LU"   # save your place
+weather                               # that's it
 ```
 
 Two letters after the comma mean a country first: `DE` is Germany, not Delaware.
 
-## In a script
+## Commands
+
+| Command | Short form | Role |
+|---|---|---|
+| `weather [PLACE]` | | now and the next hours (`show forecast`) |
+| `weather show rain [PLACE]` | `rain` | will it rain, or snow? |
+| `weather list place NAME` | `search` | places with that name |
+| `weather edit place PLACE` | `default` | save your default place |
+| `weather remove place` | | forget it (asks first, or `--yes`) |
+| `weather show config` | | settings, and where each one comes from |
+| `weather doctor` | | check curl, files and the service |
+| `weather completion bash\|zsh\|fish` | | shell completion |
+
+The short forms are permanent. `--dry-run` shows what `edit` and `remove` would do. All options: `weather --help`.
+
+A word very close to a command is refused instead of being sent as a place name. For a place named like a command, put `--` first: `weather -- rain`.
+
+Completion:
 
 ```sh
-weather rain --next 3h && notify-send "Take an umbrella"
-weather --json > weather.json
-weather --csv --hours 24 > weather.csv
+# bash, in ~/.bashrc
+source <(weather completion bash)
+# zsh, in ~/.zshrc
+source <(weather completion zsh)
+# fish
+weather completion fish > ~/.config/fish/completions/weather.fish
 ```
 
-| Exit code of `weather rain` | Meaning |
-|---|---|
-| 0 | rain or snow expected |
-| 1 | dry |
-| 2 | error, or missing data: the tool does not guess |
+## Exports and scripts
 
-Outside a terminal, the drawing and colors are dropped. `--art` keeps the drawing.
+```sh
+weather rain --next 3h -q && notify-send "Take an umbrella"
+weather --json > weather.json
+weather paris --hours 24 --output paris.csv      # the extension sets the format
+weather list place luxembourg --format md
+```
+
+- Formats: `text`, `json`, `csv`, `md`, for the forecast, `show rain` and `list place`. `show config` and `doctor` have `text` and `json`.
+- `--output` never replaces a file without `--force`.
+- Each export says which place, when, with which options and whether data is missing. A CSV has no room for that: `--output paris.csv` also writes `paris.csv.meta.json`.
+- Text cells that a spreadsheet would run as a formula are neutralized.
+- The result goes to stdout; progress, notes and errors go to stderr. `--quiet` keeps only the errors and the exports asked for, `--verbose` shows the requests.
+
+| Exit code | `show rain` | `doctor` | Others |
+|---|---|---|---|
+| 0 | rain or snow expected | all good | success |
+| 1 | dry | problem found | |
+| 2 | error, or missing data: the tool does not guess | error | error |
+| 130 | interrupted | interrupted | interrupted |
+
+Outside a terminal, the drawing and colors are dropped. `--art` keeps the drawing, `--color always` the colors.
 
 ## Reading the output
 
@@ -75,6 +110,8 @@ Outside a terminal, the drawing and colors are dropped. `--art` keeps the drawin
 
 - No account, no key, no automatic geolocation.
 - The place name and its coordinates rounded to two decimals (about 1 km) are sent to Open-Meteo, which also sees your IP address. Its terms say logs are deleted after 90 days.
+- `weather doctor` asks the service about Berlin and 0,0, never about your place.
+- `weather remove place` forgets the default place; past searches stay in the cache until you delete it.
 - Cache in `~/.cache/weather-cli` (forecasts: 10 min), default place in `~/.config/weather-cli/place`, readable by you only.
 - Offline, a forecast less than 6 h old is reused, with a warning.
 - HTTPS only, limits on response size and time, control characters stripped from received text.

@@ -1,163 +1,20 @@
 mod api;
+mod args;
 mod art;
 mod demo;
+mod doctor;
+mod export;
 mod json;
 mod rain;
 mod render;
+mod ui;
 
 use api::{Hour, Place};
+use args::{Cmd, Color, Format, Opts};
+use json::quote;
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-const HELP: &str = "\
-weather - the weather in your terminal
-
-USAGE
-  weather [PLACE]                   now + next 12 hours
-  weather rain [PLACE] [--next 2h]  will it rain (or snow)?
-  weather search PLACE              list places with that name
-  weather default PLACE             save your default place
-
-PLACE
-  A city (luxembourg), a city and its country (\"luxembourg, LU\"),
-  or coordinates (49.61,6.13; put \"--\" first if the latitude is negative).
-
-OPTIONS
-  --next DURATION  period checked by \"rain\": 90min, 2h... (default 2h, max 24h)
-  --hours N        hours displayed, 1 to 24 (default 12)
-  --json, --csv    export for scripts
-  --art            keep the drawing even outside a terminal
-  --ascii          ASCII characters only
-  --no-color       no color (the NO_COLOR variable works too)
-  --demo NAME      made-up data, no network:
-                   sun, night, clouds, rain, gale, snow, thunder, fog
-  -h, --help       this help
-  -V, --version    version
-
-EXIT CODES
-  weather rain: 0 = rain expected, 1 = dry, 2 = error or missing data
-  others:       0 = success, 2 = error
-
-EXAMPLES
-  weather --demo thunder
-  weather default \"luxembourg, LU\"
-  weather rain --next 3h && echo \"Take an umbrella\"
-  weather paris --json > weather.json
-
-Data: Open-Meteo.com (CC BY 4.0), free API for non-commercial use.
-An independent project by johlem.net (https://johlem.net)
-";
-
-#[derive(Debug, PartialEq, Clone, Copy)]
-enum Cmd {
-    Show,
-    Rain,
-    Search,
-    SetDefault,
-}
-
-#[derive(Debug)]
-struct Opts {
-    cmd: Cmd,
-    place: Option<String>,
-    next_min: i64,
-    hours: usize,
-    json: bool,
-    csv: bool,
-    art: bool,
-    ascii: bool,
-    no_color: bool,
-    demo: Option<String>,
-}
-
-fn duration(s: &str) -> Option<i64> {
-    let s = s.trim().to_lowercase();
-    let min = if let Some(m) = s.strip_suffix("min").or_else(|| s.strip_suffix('m')) {
-        m.trim().parse::<i64>().ok()?
-    } else {
-        s.strip_suffix('h').unwrap_or(&s).trim().parse::<i64>().ok()?.checked_mul(60)?
-    };
-    (1..=24 * 60).contains(&min).then_some(min)
-}
-
-fn parse_args(args: impl Iterator<Item = String>) -> Result<Opts, String> {
-    let mut o = Opts {
-        cmd: Cmd::Show,
-        place: None,
-        next_min: 120,
-        hours: 12,
-        json: false,
-        csv: false,
-        art: false,
-        ascii: false,
-        no_color: false,
-        demo: None,
-    };
-    let mut words: Vec<String> = Vec::new();
-    let (mut raw, mut next_used, mut first) = (false, false, true);
-    let mut it = args;
-    while let Some(a) = it.next() {
-        if raw || !a.starts_with('-') {
-            let cmd = match a.as_str() {
-                "rain" => Some(Cmd::Rain),
-                "search" => Some(Cmd::Search),
-                "default" => Some(Cmd::SetDefault),
-                _ => None,
-            };
-            match cmd {
-                Some(c) if first && !raw => o.cmd = c,
-                _ => words.push(a),
-            }
-            first = false;
-            continue;
-        }
-        let (key, inline) = match a.split_once('=') {
-            Some((k, v)) => (k.to_string(), Some(v.to_string())),
-            None => (a.clone(), None),
-        };
-        if matches!(key.as_str(), "--next" | "--hours" | "--demo") {
-            let v = inline.or_else(|| it.next()).ok_or_else(|| format!("{key} needs a value"))?;
-            match key.as_str() {
-                "--next" => {
-                    next_used = true;
-                    o.next_min =
-                        duration(&v).ok_or("--next needs a duration between 1min and 24h, e.g. 90min or 2h")?;
-                }
-                "--hours" => {
-                    o.hours =
-                        v.parse().ok().filter(|n| (1..=24).contains(n)).ok_or("--hours needs a number from 1 to 24")?;
-                }
-                _ => o.demo = Some(v),
-            }
-            continue;
-        }
-        match a.as_str() {
-            "--" => raw = true,
-            "--json" => o.json = true,
-            "--csv" => o.csv = true,
-            "--art" => o.art = true,
-            "--ascii" => o.ascii = true,
-            "--no-color" => o.no_color = true,
-            _ => return Err(format!("unknown option: {}", api::clean(&a))),
-        }
-    }
-    let place = words.join(" ").trim().to_string();
-    o.place = (!place.is_empty()).then_some(place);
-    if next_used && o.cmd != Cmd::Rain {
-        return Err("--next only works with \"weather rain\"".into());
-    }
-    if o.json && o.csv {
-        return Err("choose --json or --csv, not both".into());
-    }
-    if (o.json || o.csv) && o.cmd != Cmd::Show {
-        return Err("--json and --csv only work with \"weather [PLACE]\"".into());
-    }
-    if o.place.is_none() && matches!(o.cmd, Cmd::Search | Cmd::SetDefault) {
-        return Err("give a place, for example: weather default luxembourg".into());
-    }
-    Ok(o)
-}
 
 /// Hours overlapping the period [now, now + minutes].
 fn window(hours: &[Hour], now: i64, minutes: i64) -> &[Hour] {
@@ -166,69 +23,183 @@ fn window(hours: &[Hour], now: i64, minutes: i64) -> &[Hour] {
     &hours[a..b.max(a)]
 }
 
-/// Waiting message, shown only in a terminal.
-fn waiting<T>(msg: &str, f: impl FnOnce() -> T) -> T {
-    let tty = std::io::stderr().is_terminal();
-    if tty {
-        eprint!("{msg}");
-    }
-    let r = f();
-    if tty {
-        eprint!("\r\x1b[K");
-    }
-    r
-}
-
 fn print(s: &str, ascii: bool) -> Result<(), String> {
     let s = if ascii { render::to_ascii(s) } else { s.to_string() };
     let mut out = std::io::stdout().lock();
     match out.write_all(s.as_bytes()).and_then(|_| out.flush()) {
-        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("cannot write output: {e}")),
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("cannot write output: {e}\n  Fix: check the free space"))
+        }
         _ => Ok(()),
     }
 }
 
-fn run(o: Opts) -> Result<u8, String> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "the system clock is wrong")?.as_secs() as i64;
-    let find = |q: &str| waiting("Looking up the place…", || api::search(q));
-    if o.cmd == Cmd::Search {
-        let list: String = find(o.place.as_deref().unwrap_or_default())?
-            .iter()
-            .map(|p| format!("{}  ({:.2},{:.2})\n", p.label(), p.lat, p.lon))
-            .collect();
-        print(&list, o.ascii)?;
-        return Ok(0);
+/// Sends a result to the screen or to the file asked for.
+fn deliver(o: &Opts, text: &str, meta: &str, count: &str) -> Result<(), String> {
+    // Exports always keep their accents: --ascii only affects the display.
+    let ascii = o.ascii && o.format == Format::Text;
+    let Some(path) = &o.output else {
+        let asked = o.format != Format::Text;
+        return if ui::quiet() && !asked { Ok(()) } else { print(text, ascii) };
+    };
+    let text = if ascii { render::to_ascii(text) } else { text.to_string() };
+    for (i, f) in export::save(path, o.format, &text, meta)?.iter().enumerate() {
+        let what = if i == 0 { format!("{}, {count}", o.format.name()) } else { "place, date, source".into() };
+        ui::note(&format!("{} written: {} ({what})", ui::symbol("ok"), f.display()));
     }
-    if o.cmd == Cmd::SetDefault {
-        let q = api::clean(o.place.as_deref().unwrap_or_default());
-        let places = find(&q)?;
-        let path = api::set_default_place(&q)?;
-        print(&format!("Default place: {}\nSaved in {}\n", places[0].label(), path.display()), o.ascii)?;
-        if places.len() > 1 {
-            eprintln!("Not the right one? Try: weather search \"{q}\"");
-        }
-        return Ok(0);
-    }
+    Ok(())
+}
 
+fn colors(o: &Opts) -> bool {
+    match o.color {
+        // A file never receives colors.
+        _ if o.output.is_some() => false,
+        Color::Always => true,
+        Color::Never => false,
+        Color::Auto => {
+            std::io::stdout().is_terminal()
+                && !std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+                && !std::env::var_os("TERM").is_some_and(|t| t == "dumb")
+        }
+    }
+}
+
+fn edit_place(o: &Opts) -> Result<u8, String> {
+    let q = api::clean(o.target.as_deref().unwrap_or_default());
+    let old = api::default_place()?;
+    let places = ui::step(1, 1, "Looking up the place", || api::search(&q))?;
+    let before = old.filter(|p| *p != q).map_or(String::new(), |p| format!(" (was: {p})"));
+    if o.dry_run {
+        deliver(o, &format!("Would save as default place: {}{before}\nNothing changed\n", places[0].label()), "", "")?;
+        return Ok(0);
+    }
+    let path = api::set_default_place(&q)?;
+    deliver(o, &format!("Default place: {}{before}\nSaved in {}\n", places[0].label(), path.display()), "", "")?;
+    if places.len() > 1 {
+        ui::note(&format!("Not the right one? Try: weather list place \"{q}\""));
+    }
+    Ok(0)
+}
+
+fn remove_place(o: &Opts) -> Result<u8, String> {
+    let Some(old) = api::default_place()? else {
+        deliver(o, "No default place saved: nothing to remove\n", "", "")?;
+        return Ok(0);
+    };
+    if o.dry_run {
+        deliver(o, &format!("Would forget the default place: {old}\nNothing changed\n"), "", "")?;
+        return Ok(0);
+    }
+    if !o.yes {
+        if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+            return Err("cannot ask for confirmation without a terminal\n  Fix: weather remove place --yes".into());
+        }
+        eprint!("Forget the default place \"{old}\"? [y/N] ");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).map_err(|e| format!("cannot read the answer: {e}"))?;
+        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+            return Err("cancelled: nothing changed".into());
+        }
+    }
+    api::remove_default_place()?;
+    deliver(o, &format!("Default place forgotten: {old}\n"), "", "")?;
+    if let Some(d) = api::cache_dir().filter(|d| d.is_dir()) {
+        ui::note(&format!("Past searches are still in the cache: {}", d.display()));
+    }
+    Ok(0)
+}
+
+fn show_config(o: &Opts, now: i64) -> Result<u8, String> {
+    let shown = |p: Option<std::path::PathBuf>| p.map_or("n/a (HOME is not set)".into(), |p| p.display().to_string());
+    let place = api::default_place()?;
+    let place_from = if place.is_some() { shown(api::place_file()) } else { "not set".into() };
+    let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    let (color, color_from) = match o.color {
+        Color::Always => ("always", "option"),
+        Color::Never => ("never", "option"),
+        Color::Auto if no_color => ("never", "NO_COLOR variable"),
+        Color::Auto => ("auto", "built-in default"),
+    };
+    let dir_from = |var: &str| match std::env::var_os(var) {
+        Some(v) if std::path::Path::new(&v).is_absolute() => format!("{var} variable"),
+        _ => "built-in default".to_string(),
+    };
+    let rows = [
+        ("place", place.unwrap_or_else(|| "none".into()), place_from),
+        ("timeout_s", o.timeout.to_string(), if o.timeout_set { "option" } else { "built-in default" }.to_string()),
+        ("color", color.to_string(), color_from.to_string()),
+        ("place_file", shown(api::place_file()), dir_from("XDG_CONFIG_HOME")),
+        ("cache_dir", shown(api::cache_dir()), dir_from("XDG_CACHE_HOME")),
+    ];
+    let text = if o.format == Format::Json {
+        let list: Vec<String> = rows
+            .iter()
+            .map(|(k, v, from)| format!("    {}: {{\"value\": {}, \"from\": {}}}", quote(k), quote(v), quote(from)))
+            .collect();
+        let context = export::context("show config", now, "", true);
+        format!("{{\n  \"export\": {context},\n  \"settings\": {{\n{}\n  }}\n}}\n", list.join(",\n"))
+    } else {
+        rows.iter().map(|(k, v, from)| format!("{k:<11} {v}  [{from}]\n")).collect()
+    };
+    deliver(o, &text, "", &format!("{} settings", rows.len()))?;
+    Ok(0)
+}
+
+fn list_place(o: &Opts, now: i64) -> Result<u8, String> {
+    let q = api::clean(o.target.as_deref().unwrap_or_default());
+    let places = ui::step(1, 1, "Looking up the place", || api::search(&q))?;
+    let context = export::context("list place", now, "", true);
+    let text = match o.format {
+        Format::Text => render::places_text(&places),
+        Format::Json => render::places_json(&places, &q, &context),
+        Format::Csv => render::places_csv(&places),
+        Format::Md => render::places_markdown(&places, &q, now),
+    };
+    let meta = format!(
+        "{{\n  \"export\": {context},\n  \"query\": {},\n  \"source\": \"{}\"\n}}\n",
+        quote(&q),
+        render::SOURCE
+    );
+    deliver(o, &text, &meta, &format!("{} places", places.len()))?;
+    Ok(0)
+}
+
+fn weather(o: &Opts, now: i64) -> Result<u8, String> {
+    let demo = o.demo.is_some();
     let (place, f): (Place, api::Forecast) = match &o.demo {
-        Some(d) => demo::forecast(d, now).ok_or_else(|| format!("unknown demo; choices: {}", demo::NAMES))?,
+        Some(d) => demo::forecast(d, now).ok_or("unknown demo")?,
         None => {
-            let q = o.place.clone().or_else(api::default_place).ok_or(
-                "no place given.\n  Try:              weather luxembourg\n  Or save yours:    weather default luxembourg\n  Or offline:       weather --demo rain",
+            let saved = if o.target.is_none() { api::default_place()? } else { None };
+            let q = o.target.clone().or(saved).ok_or(
+                "no place given\n  Fix: weather luxembourg\n       save yours: weather edit place luxembourg\n       offline:    weather --demo rain",
             )?;
-            let p = find(&q)?.remove(0);
-            let f = waiting("Fetching the forecast…", || api::forecast(&p))?;
+            let p = ui::step(1, 2, "Looking up the place", || api::search(&q))?.remove(0);
+            let f = ui::step(2, 2, "Fetching the forecast", || api::forecast(&p))?;
             (p, f)
         }
     };
     if let Some(m) = f.stale_min {
-        eprintln!("warning: service unreachable, using a forecast saved {m} min ago");
+        ui::note(&format!("! warning: service unreachable, using a forecast saved {m} min ago"));
     }
 
     if o.cmd == Cmd::Rain {
-        let w = window(&f.hours, now, o.next_min);
-        print(&format!("{}: {}\n", place.label(), rain::sentence(w, f.offset)), o.ascii)?;
-        return Ok(match rain::answer(w) {
+        let hours = window(&f.hours, now, o.next_min);
+        let answer = rain::answer(hours);
+        let word = match answer {
+            rain::Answer::Wet => "wet",
+            rain::Answer::Dry => "dry",
+            rain::Answer::Unknown => "unknown",
+        };
+        let complete = render::complete(hours, 1);
+        let context = export::context("show rain", now, &format!("\"next_min\": {}", o.next_min), complete);
+        let text = match o.format {
+            Format::Text => format!("{}: {}\n", place.label(), rain::sentence(hours, f.offset)),
+            Format::Json => render::rain_json(&place, &f, hours, demo, &context, word, o.next_min),
+            Format::Csv => render::csv(&f, hours),
+            Format::Md => render::markdown(&place, &f, hours, demo, now, false),
+        };
+        deliver(o, &text, &render::meta_json(&place, &f, demo, &context), &format!("{} hours", hours.len()))?;
+        return Ok(match answer {
             rain::Answer::Wet => 0,
             rain::Answer::Dry => 1,
             rain::Answer::Unknown => 2,
@@ -238,21 +209,51 @@ fn run(o: Opts) -> Result<u8, String> {
     let from = window(&f.hours, now, 48 * 60);
     let hours = &from[..o.hours.min(from.len())];
     if hours.is_empty() {
-        return Err("the forecast does not cover the current time; check the system clock".into());
+        return Err("the forecast does not cover the current time\n  Fix: check the system clock".into());
     }
-    let text = if o.json {
-        render::json(&place, &f, hours, o.demo.is_some())
-    } else if o.csv {
-        render::csv(&f, hours)
-    } else {
-        let tty = std::io::stdout().is_terminal();
-        let no_color = o.no_color || std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-        let dumb = std::env::var_os("TERM").is_some_and(|t| t == "dumb");
-        render::screen(&place, &f, hours, &render::Style { color: tty && !no_color && !dumb, art: tty || o.art })
+    let context =
+        export::context("show forecast", now, &format!("\"hours\": {}", o.hours), render::complete(hours, o.hours));
+    let text = match o.format {
+        Format::Json => render::json(&place, &f, hours, demo, &context),
+        Format::Csv => render::csv(&f, hours),
+        Format::Md => render::markdown(&place, &f, hours, demo, now, true),
+        Format::Text => {
+            let screen = std::io::stdout().is_terminal() && o.output.is_none();
+            render::screen(&place, &f, hours, &render::Style { color: colors(o), art: screen || o.art })
+        }
     };
-    // Exports always keep their accents: --ascii only affects the display.
-    print(&text, o.ascii && !o.json && !o.csv)?;
+    deliver(o, &text, &render::meta_json(&place, &f, demo, &context), &format!("{} hours", hours.len()))?;
     Ok(0)
+}
+
+fn run(o: &Opts) -> Result<u8, String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "the system clock is wrong\n  Fix: set the date")?
+        .as_secs() as i64;
+    if let Some(p) = &o.output {
+        export::check(p, o.format, o.force)?;
+    }
+    match o.cmd {
+        Cmd::Forecast | Cmd::Rain => weather(o, now),
+        Cmd::ListPlace => list_place(o, now),
+        Cmd::EditPlace => edit_place(o),
+        Cmd::RemovePlace => remove_place(o),
+        Cmd::Config => show_config(o, now),
+        Cmd::Doctor => {
+            let checks = doctor::run();
+            let text = match o.format {
+                Format::Json => doctor::json(&checks, &export::context("doctor", now, "", true)),
+                _ => doctor::text(&checks, colors(o)),
+            };
+            deliver(o, &text, "", &format!("{} checks", checks.len()))?;
+            Ok(u8::from(!doctor::healthy(&checks)))
+        }
+        Cmd::Completion => {
+            print(&args::completion(o.target.as_deref().unwrap_or_default()), false)?;
+            Ok(0)
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -260,16 +261,23 @@ fn main() -> ExitCode {
     let flags = args.iter().take_while(|a| *a != "--");
     for a in flags {
         let text = match a.as_str() {
-            "-h" | "--help" => HELP,
+            "-h" | "--help" => args::HELP,
             "-V" | "--version" => concat!("weather ", env!("CARGO_PKG_VERSION"), "\n"),
             _ => continue,
         };
         return if print(text, false).is_ok() { ExitCode::SUCCESS } else { ExitCode::from(2) };
     }
-    match parse_args(args.into_iter()).and_then(run) {
+    let result = args::parse(args.into_iter()).and_then(|o| {
+        ui::init(ui::Ui { quiet: o.quiet, verbose: o.verbose, ascii: o.ascii });
+        api::set_timeout(o.timeout);
+        run(&o).map_err(|e| vec![e])
+    });
+    match result {
         Ok(c) => ExitCode::from(c),
-        Err(e) => {
-            eprintln!("error: {e}");
+        Err(errors) => {
+            for e in errors {
+                eprintln!("error: {e}");
+            }
             ExitCode::from(2)
         }
     }
@@ -279,38 +287,6 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn p(s: &[&str]) -> Result<Opts, String> {
-        parse_args(s.iter().map(|x| x.to_string()))
-    }
-
-    #[test]
-    fn arguments_are_parsed() {
-        let o = p(&["rain", "new", "york", "--next=90min"]).unwrap();
-        assert_eq!((o.cmd, o.place.as_deref(), o.next_min), (Cmd::Rain, Some("new york"), 90));
-        // Rain is also a town in Bavaria.
-        let o = p(&["--", "rain"]).unwrap();
-        assert_eq!((o.cmd, o.place.as_deref()), (Cmd::Show, Some("rain")));
-        assert_eq!(p(&["--", "-33.87,151.21"]).unwrap().place.as_deref(), Some("-33.87,151.21"));
-        for bad in [
-            &["--hours", "0"][..],
-            &["--next", "2h"],
-            &["rain", "--next", "25h"],
-            &["--json", "--csv"],
-            &["--nope"],
-            &["default"],
-            &["--next"],
-        ] {
-            assert!(p(bad).is_err(), "{bad:?}");
-        }
-    }
-    #[test]
-    fn durations() {
-        assert_eq!((duration("2h"), duration("45m"), duration("3")), (Some(120), Some(45), Some(180)));
-        assert_eq!(
-            (duration("0h"), duration("-1h"), duration("é"), duration("9999999999999999999h")),
-            (None, None, None, None)
-        );
-    }
     #[test]
     fn time_window() {
         let (_, f) = demo::forecast("rain", 36_000).unwrap();

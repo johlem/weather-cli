@@ -26,6 +26,10 @@ jobs:
           $m 49.61,6.13 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["hours"])==12; assert d["current"]["temperature_c"] is not None; assert all(h["precipitation_mm"] is not None for h in d["hours"])'
           $m rain paris --next 3h || test $? -eq 1
           code=0; $m zzzzqqqq || code=$?; test $code -eq 2
+          $m doctor
+          $m show rain paris --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["answer"] in ("wet","dry")'
+          $m list place luxembourg -o places.csv && test -s places.csv.meta.json
+          code=0; $m serach paris || code=$?; test $code -eq 2
   nix:
     runs-on: ubuntu-latest
     steps:
